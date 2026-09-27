@@ -633,14 +633,19 @@ pub fn ensure_helper_scripts(rootfs_path: &Path) {
     let claude_content = r#"#!/bin/sh
 set -e
 printf "\033[1;36m=== Installing Claude Code in Alpine PRoot ===\033[0m\n"
-printf "Step 1/2: Installing runtime dependencies (nodejs, npm, git, ripgrep, curl, bash, gcompat)...\n"
+printf "Step 1/2: Upgrading system libraries and installing dependencies...\n"
 apk update
+apk upgrade --no-cache
 apk add --no-cache nodejs npm git ripgrep curl bash gcompat ca-certificates
 printf "Step 2/2: Installing @anthropic-ai/claude-code globally via npm...\n"
-npm install -g @anthropic-ai/claude-code
+npm install -g --prefix /usr/local @anthropic-ai/claude-code
+if [ ! -x /usr/local/bin/claude ] && [ -f /usr/local/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe ]; then
+  ln -sf /usr/local/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe /usr/local/bin/claude
+  chmod +x /usr/local/bin/claude
+fi
 printf "\033[1;32m✔ Claude Code successfully installed!\033[0m\n"
 claude --version 2>/dev/null || true
-printf "\033[90mTip: Run 'claude' to start. Ensure ANTHROPIC_API_KEY is exported if needed.\033[0m\n"
+printf "\033[90mTip: Run 'claude' to start. Ensure ANTHROPIC_API_KEY is configured.\033[0m\n"
 "#;
     let _ = fs::write(&claude_script, claude_content);
     make_executable(&claude_script);
@@ -650,26 +655,59 @@ printf "\033[90mTip: Run 'claude' to start. Ensure ANTHROPIC_API_KEY is exported
     let agy_content = r#"#!/bin/sh
 set -e
 printf "\033[1;36m=== Setting up Antigravity CLI in Alpine PRoot ===\033[0m\n"
-printf "Step 1/2: Installing runtime dependencies (gcompat, curl, bash, ca-certificates)...\n"
+printf "Step 1/2: Installing runtime dependencies (curl, bash, ca-certificates)...\n"
 apk update
-apk add --no-cache curl bash gcompat ca-certificates
+apk add --no-cache curl bash ca-certificates
 printf "Step 2/2: Detecting host binary and credentials...\n"
-FOUND_BIN=0
-for candidate in /home/*/.local/bin/agy; do
+HOST_AGY=""
+for candidate in /home/*/.local/bin/agy /root/.local/bin/agy; do
   if [ -f "$candidate" ]; then
-    mkdir -p /usr/local/bin
-    ln -sf "$candidate" /usr/local/bin/agy
-    printf "\033[32m✔ Linked host binary: %s -> /usr/local/bin/agy\033[0m\n" "$candidate"
-    FOUND_BIN=1
+    HOST_AGY="$candidate"
     break
   fi
 done
-if [ "$FOUND_BIN" = "0" ]; then
+
+if [ -n "$HOST_AGY" ]; then
+  mkdir -p /usr/local/bin
+  rm -f /usr/local/bin/agy
+  cat << 'AGY_EOF' > /usr/local/bin/agy
+#!/bin/sh
+GLIBC_LOADER=""
+for l in /opt/glibc/lib64/ld-linux-x86-64.so.2 /opt/glibc/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 /opt/glibc/lib64/ld-linux*.so*; do
+  if [ -f "$l" ]; then
+    GLIBC_LOADER="$l"
+    break
+  fi
+done
+
+GLIBC_LIBPATH="/opt/glibc/lib64:/opt/glibc/usr/lib64:/opt/glibc/lib/x86_64-linux-gnu:/opt/glibc/usr/lib/x86_64-linux-gnu"
+
+HOST_AGY=""
+for candidate in /home/*/.local/bin/agy /root/.local/bin/agy; do
+  if [ -f "$candidate" ]; then
+    HOST_AGY="$candidate"
+    break
+  fi
+done
+
+if [ -n "$GLIBC_LOADER" ] && [ -n "$HOST_AGY" ]; then
+  exec "$GLIBC_LOADER" --library-path "$GLIBC_LIBPATH" "$HOST_AGY" "$@"
+elif [ -n "$HOST_AGY" ]; then
+  exec "$HOST_AGY" "$@"
+else
+  echo "Error: Host agy binary not found in /home/*/.local/bin/agy" >&2
+  exit 1
+fi
+AGY_EOF
+  chmod +x /usr/local/bin/agy
+  printf "\033[32m✔ Configured host binary wrapper: %s -> /usr/local/bin/agy\033[0m\n" "$HOST_AGY"
+else
   printf "\033[33mNotice: Host agy binary not found in /home/*/.local/bin/agy.\033[0m\n"
   printf "If you have an agy binary, copy or symlink it to /usr/local/bin/agy.\n"
 fi
-for gdir in /home/*/.gemini; do
-  if [ -d "$gdir" ]; then
+
+for gdir in /home/*/.gemini /root/.gemini; do
+  if [ -d "$gdir" ] && [ "$gdir" != "/root/.gemini" ]; then
     mkdir -p /root/.gemini
     if [ -d "$gdir/antigravity-cli" ]; then
       ln -sfn "$gdir/antigravity-cli" /root/.gemini/antigravity-cli
@@ -679,7 +717,7 @@ for gdir in /home/*/.gemini; do
   fi
 done
 printf "\033[1;32m✔ Antigravity CLI setup completed!\033[0m\n"
-agy version 2>/dev/null || agy --version 2>/dev/null || printf "Run 'agy' to start.\n"
+agy --help 2>&1 | head -n 1 || printf "Run 'agy' to start.\n"
 "#;
     let _ = fs::write(&agy_script, agy_content);
     make_executable(&agy_script);
@@ -856,6 +894,21 @@ pub fn proot_args(rootfs: &Path, cwd: Option<&str>) -> Vec<String> {
     // so that compilers (go, gcc, etc.) have full write permissions without host/SELinux interference.
     for dir in ["/storage", "/sdcard", "/data", "/home"] {
         bind(dir, None);
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        for dir in [
+            "/lib64",
+            "/usr/lib64",
+            "/lib/x86_64-linux-gnu",
+            "/usr/lib/x86_64-linux-gnu",
+        ] {
+            if Path::new(dir).exists() {
+                args.push("-b".to_string());
+                args.push(format!("{dir}:/opt/glibc{dir}"));
+            }
+        }
     }
     let mut target_dir = "/root".to_string();
     if let Some(dir) = cwd.filter(|d| !d.is_empty()) {

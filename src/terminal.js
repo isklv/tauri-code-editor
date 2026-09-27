@@ -83,12 +83,18 @@ export class TerminalPanel {
     this.restartListener = null;
     this.proxy = null;
     this.unsubs = [];
+    this.firstOutputListeners = [];
 
     onPtyOutput((bytes, id) => {
       if (id && this.sessionId && id !== this.sessionId) {
         return;
       }
       this.term.write(bytes);
+      if (this.firstOutputListeners?.length) {
+        const listeners = [...this.firstOutputListeners];
+        this.firstOutputListeners = [];
+        for (const l of listeners) l();
+      }
     }).then((unsub) => this.unsubs.push(unsub));
 
     onPtyExit((exitId) => {
@@ -112,6 +118,19 @@ export class TerminalPanel {
         this.start(this.cwd, this.shellMode, this.proxy);
       });
     }).then((unsub) => this.unsubs.push(unsub));
+  }
+
+  /** Subscribe to first chunk of output from this terminal session. */
+  onFirstOutput(fn) {
+    const cb = () => {
+      this.firstOutputListeners = this.firstOutputListeners?.filter((l) => l !== cb);
+      fn();
+    };
+    if (!this.firstOutputListeners) this.firstOutputListeners = [];
+    this.firstOutputListeners.push(cb);
+    return () => {
+      this.firstOutputListeners = this.firstOutputListeners?.filter((l) => l !== cb);
+    };
   }
 
   /** Send input to the shell, applying a pending Ctrl from the helper bar. */

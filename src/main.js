@@ -522,9 +522,18 @@ async function openTerminalTab({ shellMode = 'alpine', proxyConfig = null, initC
   if (started) {
     setStatus(`Terminal tab opened (${shellMode}${proxyConfig ? ' via ' + proxyConfig.name : ''})`);
     if (initCommand) {
-      setTimeout(() => {
+      let sent = false;
+      const sendOnce = () => {
+        if (sent) return;
+        sent = true;
         termPanel.send(initCommand + '\r');
-      }, 350);
+      };
+      // Wait for shell to produce first output (banner/prompt ready)
+      termPanel.onFirstOutput(() => {
+        setTimeout(sendOnce, 200);
+      });
+      // Safety fallback in case output was missed or delayed
+      setTimeout(sendOnce, 900);
     }
   }
   renderTabs();
