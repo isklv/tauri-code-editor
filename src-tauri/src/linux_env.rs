@@ -628,21 +628,29 @@ pub fn ensure_helper_scripts(rootfs_path: &Path) {
     let bin_dir = rootfs_path.join("usr").join("local").join("bin");
     let _ = fs::create_dir_all(&bin_dir);
 
-    // 1. install-claude script
+    // 1. install-claude script (direct native binary download, fast and rock-solid on Android & Desktop)
     let claude_script = bin_dir.join("install-claude");
     let claude_content = r#"#!/bin/sh
 set -e
 printf "\033[1;36m=== Installing Claude Code in Alpine PRoot ===\033[0m\n"
-printf "Step 1/2: Upgrading system libraries and installing dependencies...\n"
+printf "Step 1/2: Installing runtime dependencies (git, ripgrep, curl, ca-certificates)...\n"
 apk update
-apk upgrade --no-cache
-apk add --no-cache nodejs npm git ripgrep curl bash gcompat ca-certificates
-printf "Step 2/2: Installing @anthropic-ai/claude-code globally via npm...\n"
-npm install -g --prefix /usr/local @anthropic-ai/claude-code
-if [ ! -x /usr/local/bin/claude ] && [ -f /usr/local/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe ]; then
-  ln -sf /usr/local/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe /usr/local/bin/claude
-  chmod +x /usr/local/bin/claude
-fi
+apk add --no-cache git ripgrep curl ca-certificates
+
+printf "Step 2/2: Downloading standalone Claude Code binary...\n"
+ARCH=$(uname -m)
+case "$ARCH" in
+  aarch64|arm64) PKG_ARCH="linux-arm64-musl" ;;
+  x86_64|amd64) PKG_ARCH="linux-x64-musl" ;;
+  *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;;
+esac
+
+LATEST_VER=$(curl -s "https://registry.npmjs.org/@anthropic-ai/claude-code" | grep -o '"latest":"[^"]*"' | cut -d'"' -f4 || echo "2.1.283")
+[ -z "$LATEST_VER" ] && LATEST_VER="2.1.283"
+printf "Fetching @anthropic-ai/claude-code-%s version %s...\n" "$PKG_ARCH" "$LATEST_VER"
+curl -sL "https://registry.npmjs.org/@anthropic-ai/claude-code-${PKG_ARCH}/-/claude-code-${PKG_ARCH}-${LATEST_VER}.tgz" | tar -xz -C /usr/local/bin --strip-components=1 package/claude
+chmod +x /usr/local/bin/claude
+
 printf "\033[1;32m✔ Claude Code successfully installed!\033[0m\n"
 claude --version 2>/dev/null || true
 printf "\033[90mTip: Run 'claude' to start. Ensure ANTHROPIC_API_KEY is configured.\033[0m\n"
@@ -650,11 +658,32 @@ printf "\033[90mTip: Run 'claude' to start. Ensure ANTHROPIC_API_KEY is configur
     let _ = fs::write(&claude_script, claude_content);
     make_executable(&claude_script);
 
+    // Auto-runner stub for claude if invoked before manual install
+    let claude_bin = bin_dir.join("claude");
+    if !claude_bin.exists() {
+        let claude_stub = r#"#!/bin/sh
+printf "\033[1;33mClaude Code is not installed yet!\033[0m\n"
+printf "Installing now via 'install-claude'...\n\n"
+install-claude && exec claude "$@"
+"#;
+        let _ = fs::write(&claude_bin, claude_stub);
+        make_executable(&claude_bin);
+    }
+
     // 2. install-agy script
     let agy_script = bin_dir.join("install-agy");
     let agy_content = r#"#!/bin/sh
 set -e
 printf "\033[1;36m=== Setting up Antigravity CLI in Alpine PRoot ===\033[0m\n"
+
+# Android architecture/sandbox check
+if [ -f /system/build.prop ] || [ -d /storage/emulated ] || [ ! -d /home ]; then
+  printf "\033[1;33mВнимание: Antigravity CLI (agy) — утилита Google для Linux x86_64 и macOS.\033[0m\n"
+  printf "На Android (ARM64) бинарник agy не поддерживается и вызывает 'Bad system call'.\n"
+  printf "\033[36mРекомендация: На Android используйте Claude Code (команда: 'claude').\033[0m\n"
+  exit 1
+fi
+
 printf "Step 1/2: Installing runtime dependencies (curl, bash, ca-certificates)...\n"
 apk update
 apk add --no-cache curl bash ca-certificates
@@ -721,6 +750,21 @@ agy --help 2>&1 | head -n 1 || printf "Run 'agy' to start.\n"
 "#;
     let _ = fs::write(&agy_script, agy_content);
     make_executable(&agy_script);
+
+    // Default agy stub if on Android
+    let agy_bin = bin_dir.join("agy");
+    if !agy_bin.exists() {
+        let agy_stub = r#"#!/bin/sh
+if [ -f /system/build.prop ] || [ -d /storage/emulated ] || [ ! -d /home ]; then
+  printf "\033[1;31mAntigravity CLI (agy) не поддерживается на Android (Bad system call).\033[0m\n"
+  printf "Используйте Claude Code (команда: 'claude').\n"
+  exit 1
+fi
+install-agy && exec agy "$@"
+"#;
+        let _ = fs::write(&agy_bin, agy_stub);
+        make_executable(&agy_bin);
+    }
 
     // Also ensure 00-geko-env.sh is updated with ANTHROPIC_API_KEY loader
     let profile_d = rootfs_path.join("etc").join("profile.d");

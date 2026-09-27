@@ -154,6 +154,8 @@ export function showOpenTerminalTabDialog() {
     envGroup.appendChild(envSelect);
     form.appendChild(envGroup);
 
+    const isAndroid = typeof navigator !== 'undefined' && navigator.userAgent.includes('Android');
+
     // Startup Tool / Preset selector group
     const cmdGroup = document.createElement('div');
     cmdGroup.className = 'form-group';
@@ -166,9 +168,13 @@ export function showOpenTerminalTabDialog() {
     cmdSelect.innerHTML = `
       <option value="">🐚 Interactive Shell (sh)</option>
       <option value="claude">🤖 Claude Code (claude)</option>
-      <option value="agy">🚀 Antigravity CLI (agy)</option>
       <option value="install-claude">📦 Install Claude Code (preset)</option>
-      <option value="install-agy">🛠️ Setup Antigravity CLI (preset)</option>
+      ${
+        isAndroid
+          ? '<option value="agy" disabled>🚀 Antigravity CLI (только Desktop Linux)</option>'
+          : `<option value="agy">🚀 Antigravity CLI (agy)</option>
+             <option value="install-agy">🛠️ Setup Antigravity CLI (preset)</option>`
+      }
     `;
     cmdGroup.appendChild(cmdSelect);
     form.appendChild(cmdGroup);
@@ -177,11 +183,11 @@ export function showOpenTerminalTabDialog() {
     const infoBox = document.createElement('div');
     infoBox.className = 'proxy-info-hint';
     infoBox.innerHTML = `
-      <div class="hint-title">⚡ Claude Code & Antigravity Ready</div>
+      <div class="hint-title">⚡ Claude Code Ready</div>
       <div class="hint-text">
-        Встроены скрипты <code>install-claude</code> и <code>install-agy</code>. 
-        Переменные прокси (<code>ALL_PROXY</code>, <code>HTTP_PROXY</code>, <code>HTTPS_PROXY</code>) 
-        автоматически применяются ко всем AI-запросам.
+        Встроен быстрый скрипт <code>install-claude</code> (нативный ARM64/x86_64).
+        ${isAndroid ? 'Antigravity CLI (agy) требует Desktop x86_64.' : 'Скрипт <code>install-agy</code> связывает хостовый agy.'}
+        Переменные прокси (<code>ALL_PROXY</code>, <code>HTTP_PROXY</code>) автоматически применяются ко всем AI-запросам.
       </div>
     `;
     form.appendChild(infoBox);

@@ -1936,6 +1936,8 @@ async function openAlpineSettingsModal() {
     { id: 'edge', name: 'edge (Rolling / Новейшая)', desc: 'Go 1.27+, новейшие пакеты' },
   ];
 
+  const isAndroid = typeof navigator !== 'undefined' && navigator.userAgent.includes('Android');
+
   const overlay = document.createElement('div');
   overlay.id = 'alpine-settings-modal';
   overlay.className = 'modal-overlay';
@@ -1961,7 +1963,7 @@ async function openAlpineSettingsModal() {
               <span class="ai-preset-tag">@anthropic-ai/claude-code</span>
             </div>
             <div class="ai-preset-desc">
-              Интерактивный терминальный AI-ассистент. Требует Node.js, ripgrep и ключ API Anthropic.
+              Интерактивный терминальный AI-ассистент от Anthropic. Быстрая нативная установка, полная поддержка Android (ARM64) и ПК.
             </div>
             <div class="ai-preset-key-row">
               <input type="password" id="inp-anthropic-key" placeholder="ANTHROPIC_API_KEY (sk-ant-api03-...)" value="${(anthropicKey || '').replace(/"/g, '&quot;')}" />
@@ -1976,15 +1978,23 @@ async function openAlpineSettingsModal() {
           <div class="ai-preset-card">
             <div class="ai-preset-header">
               <span class="ai-preset-title">Antigravity CLI</span>
-              <span class="ai-preset-tag">agy</span>
+              <span class="ai-preset-tag">${isAndroid ? 'Только Linux ПК' : 'agy'}</span>
             </div>
             <div class="ai-preset-desc">
-              Терминальный агент Google Antigravity. Подключает бинарник и сессию хоста внутрь Alpine.
+              ${
+                isAndroid
+                  ? '⚠️ Google Antigravity CLI собран Google только для x86_64 Linux и macOS. На Android (ARM64) бинарник agy не поддерживается ядром (Bad system call). Используйте Claude Code.'
+                  : 'Терминальный агент Google Antigravity. Подключает бинарник и сессию хоста внутрь Alpine.'
+              }
             </div>
-            <div class="ai-preset-actions">
-              <button class="btn-secondary" id="btn-setup-agy-now">🔗 Подключить (install-agy)</button>
-              <button class="btn-primary" id="btn-run-agy-now">▶ Запустить (agy)</button>
-            </div>
+            ${
+              isAndroid
+                ? ''
+                : `<div class="ai-preset-actions">
+                     <button class="btn-secondary" id="btn-setup-agy-now">🔗 Подключить (install-agy)</button>
+                     <button class="btn-primary" id="btn-run-agy-now">▶ Запустить (agy)</button>
+                   </div>`
+            }
           </div>
         </div>
 
