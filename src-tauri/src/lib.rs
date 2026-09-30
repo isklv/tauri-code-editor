@@ -58,6 +58,34 @@ fn resolve(path: &str) -> PathBuf {
     }
 }
 
+pub fn resolve_with_app(app: Option<&AppHandle>, path: &str) -> PathBuf {
+    let p = resolve(path);
+    if p.exists() {
+        return p;
+    }
+    if let Some(app) = app {
+        if let Ok(rootfs) = linux_env::rootfs_dir(app) {
+            if rootfs.exists() {
+                let trimmed = path.trim();
+                let sub = trimmed.trim_start_matches('/');
+                let in_rootfs = rootfs.join(sub);
+                if in_rootfs.exists() {
+                    return in_rootfs;
+                }
+                if trimmed.starts_with("/root")
+                    || trimmed.starts_with("/home")
+                    || trimmed.starts_with("/etc")
+                    || trimmed.starts_with("/tmp")
+                    || trimmed == "/root"
+                {
+                    return in_rootfs;
+                }
+            }
+        }
+    }
+    p
+}
+
 pub fn normalize_path(path: &Path) -> PathBuf {
     use std::path::Component;
     let mut out = PathBuf::new();
@@ -271,7 +299,7 @@ fn quick_roots(app: AppHandle) -> Vec<Root> {
 #[tauri::command]
 fn list_dir(app: AppHandle, path: Option<String>) -> Result<DirListing, String> {
     let dir = match path.filter(|p| !p.is_empty()) {
-        Some(p) => resolve(&p),
+        Some(p) => resolve_with_app(Some(&app), &p),
         None => PathBuf::from(default_root(app)?),
     };
     read_dir_listing(&dir)
@@ -340,8 +368,9 @@ fn fuzzy_matches(haystack: &str, needle: &str) -> bool {
 }
 
 #[tauri::command]
-fn find_files(root: String, query: String) -> Result<Vec<String>, String> {
-    Ok(search_files(&resolve(&root), query.trim()))
+fn find_files(app: AppHandle, root: String, query: String) -> Result<Vec<String>, String> {
+    let resolved = resolve_with_app(Some(&app), &root);
+    Ok(search_files(&resolved, query.trim()))
 }
 
 /// Breadth-first file search under `root`, for the quick-open palette.
@@ -475,8 +504,8 @@ fn format_hex_dump(bytes: &[u8]) -> String {
 }
 
 #[tauri::command]
-fn read_file_preview(path: String) -> Result<FilePreview, String> {
-    let p = resolve(&path);
+fn read_file_preview(app: AppHandle, path: String) -> Result<FilePreview, String> {
+    let p = resolve_with_app(Some(&app), &path);
     let meta = fs::metadata(&p).map_err(err("cannot stat file"))?;
     let size = meta.len();
     let name = p
@@ -584,8 +613,8 @@ fn read_file_preview(path: String) -> Result<FilePreview, String> {
 }
 
 #[tauri::command]
-fn read_file_force_text(path: String) -> Result<String, String> {
-    let p = resolve(&path);
+fn read_file_force_text(app: AppHandle, path: String) -> Result<String, String> {
+    let p = resolve_with_app(Some(&app), &path);
     let bytes = fs::read(&p).map_err(err("cannot read file"))?;
     let take_len = bytes.len().min(MAX_FILE_SIZE as usize);
     let slice = &bytes[..take_len];
@@ -604,17 +633,22 @@ fn get_cli_open_targets(
     #[cfg(target_os = "android")]
     {
         if let Ok(app_dir) = app.path().app_data_dir() {
-            let pending = app_dir.join("pending_open_file.txt");
-            if pending.exists() {
-                if let Ok(content) = fs::read_to_string(&pending) {
-                    for line in content.lines() {
-                        let trimmed = line.trim();
-                        if !trimmed.is_empty() && Path::new(trimmed).exists() {
-                            list.push(trimmed.to_string());
+            let pending_candidates = [
+                app_dir.join("pending_open_file.txt"),
+                app_dir.join("files").join("pending_open_file.txt"),
+            ];
+            for pending in &pending_candidates {
+                if pending.exists() {
+                    if let Ok(content) = fs::read_to_string(pending) {
+                        for line in content.lines() {
+                            let trimmed = line.trim();
+                            if !trimmed.is_empty() && Path::new(trimmed).exists() {
+                                list.push(trimmed.to_string());
+                            }
                         }
                     }
+                    let _ = fs::remove_file(pending);
                 }
-                let _ = fs::remove_file(pending);
             }
         }
     }
@@ -623,8 +657,8 @@ fn get_cli_open_targets(
 }
 
 #[tauri::command]
-fn read_file_text(path: String) -> Result<String, String> {
-    read_text_file(&resolve(&path))
+fn read_file_text(app: AppHandle, path: String) -> Result<String, String> {
+    read_text_file(&resolve_with_app(Some(&app), &path))
 }
 
 /// Read a file for the editor, refusing anything too large or binary,
@@ -672,8 +706,8 @@ pub fn read_text_file(path: &Path) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn write_file_text(path: String, content: String) -> Result<(), String> {
-    write_text_file(&resolve(&path), &content)
+fn write_file_text(app: AppHandle, path: String, content: String) -> Result<(), String> {
+    write_text_file(&resolve_with_app(Some(&app), &path), &content)
 }
 
 /// Write a file, creating any missing parent directories.
@@ -685,8 +719,8 @@ pub fn write_text_file(path: &Path, content: &str) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn create_entry(path: String, is_dir: bool) -> Result<(), String> {
-    let path = resolve(&path);
+fn create_entry(app: AppHandle, path: String, is_dir: bool) -> Result<(), String> {
+    let path = resolve_with_app(Some(&app), &path);
     if path.exists() {
         return Err("path already exists".into());
     }
@@ -701,13 +735,15 @@ fn create_entry(path: String, is_dir: bool) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn rename_entry(from: String, to: String) -> Result<(), String> {
-    fs::rename(resolve(&from), Path::new(&to)).map_err(err("cannot rename"))
+fn rename_entry(app: AppHandle, from: String, to: String) -> Result<(), String> {
+    let from_p = resolve_with_app(Some(&app), &from);
+    let to_p = resolve_with_app(Some(&app), &to);
+    fs::rename(from_p, to_p).map_err(err("cannot rename"))
 }
 
 #[tauri::command]
-fn delete_entry(path: String) -> Result<(), String> {
-    let path = resolve(&path);
+fn delete_entry(app: AppHandle, path: String) -> Result<(), String> {
+    let path = resolve_with_app(Some(&app), &path);
     let meta = fs::symlink_metadata(&path).map_err(err("cannot stat path"))?;
     if meta.is_dir() {
         fs::remove_dir_all(&path).map_err(err("cannot delete directory"))
@@ -725,7 +761,7 @@ struct FsWatcher {
 
 #[tauri::command]
 fn watch_dir(app: AppHandle, state: State<'_, Arc<FsWatcher>>, path: String) -> Result<(), String> {
-    let resolved = resolve(&path);
+    let resolved = resolve_with_app(Some(&app), &path);
     if !resolved.exists() {
         return Err("directory does not exist".into());
     }

@@ -1057,17 +1057,49 @@ async function forceOpenAsText(path) {
   }
 }
 
+let temporaryFileCounter = 0;
+
 async function chooseFile() {
   try {
     const picked = api.hasNativeFilePicker
       ? await api.pickFiles(rootPath ?? undefined)
       : await (async () => {
           const res = await askFilePath(await api.quickRoots(), rootPath ?? '');
-          return res ? [res] : null;
+          return res;
         })();
-    if (!picked || picked.length === 0) return;
-    for (const filePath of picked) {
-      await handleIncomingPath(filePath);
+    if (!picked) return;
+
+    if (Array.isArray(picked)) {
+      for (const filePath of picked) {
+        await handleIncomingPath(filePath);
+      }
+      return;
+    }
+
+    if (typeof picked === 'string') {
+      await handleIncomingPath(picked);
+      return;
+    }
+
+    if (picked.type === 'files' && picked.files?.length) {
+      for (const file of picked.files) {
+        const content = await file.text().catch(() => '');
+        await openFile(file.name, { temporary: true, content, saved: content });
+        setStatus(`Opened '${file.name}' as temporary file`);
+      }
+      return;
+    }
+
+    if (picked.type === 'temp') {
+      const tempName = `temp-${++temporaryFileCounter}.txt`;
+      await openFile(tempName, { temporary: true, content: '', saved: '' });
+      setStatus(`Opened new temporary file: ${tempName}`);
+      return;
+    }
+
+    if (picked.type === 'path' && picked.path) {
+      await handleIncomingPath(picked.path);
+      return;
     }
   } catch (e) {
     console.error('Error choosing file:', e);
@@ -1088,47 +1120,81 @@ async function handleIncomingPath(p) {
   await openFile(p);
 }
 
-async function openFile(path) {
+async function openFile(path, options = {}) {
   try {
     if (!openFiles.has(path)) {
+      let isTemp = Boolean(options.temporary);
+      let content = options.content ?? null;
       let preview = null;
-      try {
-        preview = await api.readFilePreview(path);
-      } catch (errPreview) {
-        console.warn('readFilePreview fallback:', errPreview);
+
+      if (content === null && !isTemp) {
+        try {
+          preview = await api.readFilePreview(path);
+        } catch (errPreview) {
+          console.warn('readFilePreview fallback:', errPreview);
+        }
+
+        if (preview && (preview.is_image || preview.is_media)) {
+          openFiles.set(path, {
+            type: preview.is_image ? 'image' : 'media',
+            preview,
+            saved: '',
+            isTemp: false,
+          });
+          activate(path);
+          return;
+        } else if (preview && preview.is_binary) {
+          openFiles.set(path, {
+            type: 'binary',
+            preview,
+            saved: '',
+            isTemp: false,
+          });
+          activate(path);
+          return;
+        }
+
+        try {
+          content = preview?.text_content ?? (await api.readFile(path));
+        } catch (errRead) {
+          console.warn(`Could not read '${path}' from disk, opening as temporary file:`, errRead);
+          isTemp = true;
+          content = '';
+          setStatus(`Opened '${api.basename(path)}' as temporary file`);
+        }
       }
 
-      if (preview && (preview.is_image || preview.is_media)) {
-        openFiles.set(path, {
-          type: preview.is_image ? 'image' : 'media',
-          preview,
-          saved: '',
-        });
-      } else if (preview && preview.is_binary) {
-        openFiles.set(path, {
-          type: 'binary',
-          preview,
-          saved: '',
-        });
-      } else {
-        const content = preview?.text_content ?? (await api.readFile(path));
-        openFiles.set(path, {
-          type: 'text',
-          model: createModel(content, path),
-          viewState: null,
-          saved: content,
-        });
-        openFiles.get(path).model.onDidChangeContent(() => {
-          renderTabs();
-          if (path === activePath && isMarkdownPreviewOpen && isMarkdownFile(path)) {
-            scheduleMarkdownPreviewUpdate();
-          }
-        });
-      }
+      const textContent = content ?? '';
+      openFiles.set(path, {
+        type: 'text',
+        model: createModel(textContent, path),
+        viewState: null,
+        saved: isTemp ? (options.saved ?? null) : textContent,
+        isTemp,
+      });
+
+      openFiles.get(path).model.onDidChangeContent(() => {
+        renderTabs();
+        if (path === activePath && isMarkdownPreviewOpen && isMarkdownFile(path)) {
+          scheduleMarkdownPreviewUpdate();
+        }
+      });
     }
     activate(path);
   } catch (e) {
-    setStatus(`Cannot open ${api.basename(path)}: ${e}`, true);
+    console.warn(`Fallback open as temporary file for '${path}':`, e);
+    if (!openFiles.has(path)) {
+      openFiles.set(path, {
+        type: 'text',
+        model: createModel(options.content ?? '', path),
+        viewState: null,
+        saved: null,
+        isTemp: true,
+      });
+      openFiles.get(path).model.onDidChangeContent(() => renderTabs());
+    }
+    activate(path);
+    setStatus(`Opened as temporary file (${api.basename(path)})`);
   }
 }
 
@@ -1240,14 +1306,60 @@ async function saveFile(path = activePath) {
   const entry = openFiles.get(path);
   if (!entry || entry.type !== 'text' || !entry.model) return;
   const content = entry.model.getValue();
+
+  let targetPath = path;
+  const isNoAbsolutePath = !path.startsWith('/') && !/^[a-zA-Z]:/.test(path);
+  if (entry.isTemp && isNoAbsolutePath) {
+    const suggested = rootPath ? api.join(rootPath, api.basename(path)) : api.basename(path);
+    const chosen = await askText('Save file to path:', suggested);
+    if (!chosen) return;
+    targetPath = chosen.startsWith('/') || /^[a-zA-Z]:/.test(chosen)
+      ? chosen
+      : (rootPath ? api.join(rootPath, chosen) : chosen);
+  }
+
   try {
-    await api.writeFile(path, content);
+    await api.writeFile(targetPath, content);
     entry.saved = content;
+    entry.isTemp = false;
+
+    if (targetPath !== path) {
+      openFiles.delete(path);
+      openFiles.set(targetPath, entry);
+      if (activePath === path) {
+        activePath = targetPath;
+      }
+      persistOpenFiles();
+    }
+
     lspClient?.notifySave(entry.model);
     renderTabs();
-    setStatus(`Saved ${api.basename(path)}`);
+    setStatus(`Saved ${api.basename(targetPath)}`);
     scheduleTreeRefresh(50);
   } catch (e) {
+    // If saving to current path failed, offer to save to an alternate location
+    const fallbackPath = await askText(`Save failed (${e}). Save to alternate path:`, rootPath ? api.join(rootPath, api.basename(path)) : api.basename(path));
+    if (fallbackPath) {
+      try {
+        const finalTarget = fallbackPath.startsWith('/') || /^[a-zA-Z]:/.test(fallbackPath)
+          ? fallbackPath
+          : (rootPath ? api.join(rootPath, fallbackPath) : fallbackPath);
+        await api.writeFile(finalTarget, content);
+        entry.saved = content;
+        entry.isTemp = false;
+        openFiles.delete(path);
+        openFiles.set(finalTarget, entry);
+        if (activePath === path) activePath = finalTarget;
+        persistOpenFiles();
+        renderTabs();
+        setStatus(`Saved ${api.basename(finalTarget)}`);
+        scheduleTreeRefresh(50);
+        return;
+      } catch (errFallback) {
+        setStatus(`Save failed: ${errFallback}`, true);
+        return;
+      }
+    }
     setStatus(`Save failed: ${e}`, true);
   }
 }
@@ -1304,7 +1416,11 @@ function renderTabs() {
         tab.classList.add('preview-active');
       }
     }
-    tab.title = isMd ? `${path} (Click when active to toggle Preview)` : path;
+    const entry = openFiles.get(path);
+    const isTemp = Boolean(entry?.isTemp);
+    tab.title = isMd
+      ? `${path} ${isTemp ? '(temporary)' : ''} (Click when active to toggle Preview)`
+      : `${path} ${isTemp ? '(temporary)' : ''}`;
 
     const icon = document.createElement('span');
     icon.className = 'tab-icon';
@@ -1312,7 +1428,7 @@ function renderTabs() {
     tab.appendChild(icon);
 
     const name = document.createElement('span');
-    name.textContent = api.basename(path);
+    name.textContent = isTemp ? `${api.basename(path)} • temp` : api.basename(path);
     tab.appendChild(name);
 
     if (isMd) {
@@ -1614,13 +1730,19 @@ window.addEventListener('dragleave', (e) => {
     if (overlay) overlay.style.display = 'none';
   }
 });
-window.addEventListener('drop', (e) => {
+window.addEventListener('drop', async (e) => {
   e.preventDefault();
   const overlay = $('drop-overlay');
   if (overlay) overlay.style.display = 'none';
   if (e.dataTransfer?.files?.length) {
     for (const f of e.dataTransfer.files) {
-      if (f.path) handleIncomingPath(f.path);
+      if (f.path) {
+        await handleIncomingPath(f.path);
+      } else {
+        const content = await f.text().catch(() => '');
+        await openFile(f.name, { temporary: true, content, saved: content });
+        setStatus(`Opened '${f.name}' as temporary file`);
+      }
     }
   }
 });
@@ -1974,28 +2096,6 @@ async function openAlpineSettingsModal() {
               <button class="btn-primary" id="btn-run-claude-now">▶ Запустить (claude)</button>
             </div>
           </div>
-
-          <div class="ai-preset-card">
-            <div class="ai-preset-header">
-              <span class="ai-preset-title">Antigravity CLI</span>
-              <span class="ai-preset-tag">${isAndroid ? 'Только Linux ПК' : 'agy'}</span>
-            </div>
-            <div class="ai-preset-desc">
-              ${
-                isAndroid
-                  ? '⚠️ Google Antigravity CLI собран Google только для x86_64 Linux и macOS. На Android (ARM64) бинарник agy не поддерживается ядром (Bad system call). Используйте Claude Code.'
-                  : 'Терминальный агент Google Antigravity. Подключает бинарник и сессию хоста внутрь Alpine.'
-              }
-            </div>
-            ${
-              isAndroid
-                ? ''
-                : `<div class="ai-preset-actions">
-                     <button class="btn-secondary" id="btn-setup-agy-now">🔗 Подключить (install-agy)</button>
-                     <button class="btn-primary" id="btn-run-agy-now">▶ Запустить (agy)</button>
-                   </div>`
-            }
-          </div>
         </div>
 
         <div class="alpine-section-title">Ветка пакетов Alpine:</div>
@@ -2083,24 +2183,6 @@ async function openAlpineSettingsModal() {
       shellMode: 'alpine',
       initCommand: 'claude',
       customTitle: 'Claude Code',
-    });
-  });
-
-  overlay.querySelector('#btn-setup-agy-now')?.addEventListener('click', async () => {
-    closeModal();
-    await openTerminalTab({
-      shellMode: 'alpine',
-      initCommand: 'install-agy',
-      customTitle: 'Setup AGY',
-    });
-  });
-
-  overlay.querySelector('#btn-run-agy-now')?.addEventListener('click', async () => {
-    closeModal();
-    await openTerminalTab({
-      shellMode: 'alpine',
-      initCommand: 'agy',
-      customTitle: 'Antigravity CLI',
     });
   });
 

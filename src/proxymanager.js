@@ -169,12 +169,6 @@ export function showOpenTerminalTabDialog() {
       <option value="">🐚 Interactive Shell (sh)</option>
       <option value="claude">🤖 Claude Code (claude)</option>
       <option value="install-claude">📦 Install Claude Code (preset)</option>
-      ${
-        isAndroid
-          ? '<option value="agy" disabled>🚀 Antigravity CLI (только Desktop Linux)</option>'
-          : `<option value="agy">🚀 Antigravity CLI (agy)</option>
-             <option value="install-agy">🛠️ Setup Antigravity CLI (preset)</option>`
-      }
     `;
     cmdGroup.appendChild(cmdSelect);
     form.appendChild(cmdGroup);
@@ -186,7 +180,6 @@ export function showOpenTerminalTabDialog() {
       <div class="hint-title">⚡ Claude Code Ready</div>
       <div class="hint-text">
         Встроен быстрый скрипт <code>install-claude</code> (нативный ARM64/x86_64).
-        ${isAndroid ? 'Antigravity CLI (agy) требует Desktop x86_64.' : 'Скрипт <code>install-agy</code> связывает хостовый agy.'}
         Переменные прокси (<code>ALL_PROXY</code>, <code>HTTP_PROXY</code>) автоматически применяются ко всем AI-запросам.
       </div>
     `;
@@ -275,13 +268,9 @@ export function showOpenTerminalTabDialog() {
         initCommand: cmdPreset || null,
         customTitle: cmdPreset === 'claude'
           ? 'Claude Code'
-          : (cmdPreset === 'agy'
-            ? 'Antigravity'
-            : (cmdPreset === 'install-claude'
-              ? 'Install Claude'
-              : (cmdPreset === 'install-agy'
-                ? 'Setup Antigravity'
-                : null))),
+          : (cmdPreset === 'install-claude'
+            ? 'Install Claude'
+            : null),
       });
     }
 

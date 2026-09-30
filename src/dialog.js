@@ -189,11 +189,43 @@ export function askFilePath(roots, initial = '') {
   heading.textContent = 'Open file';
   box.appendChild(heading);
 
+  const quickRow = document.createElement('div');
+  quickRow.style.display = 'flex';
+  quickRow.style.gap = '8px';
+  quickRow.style.margin = '8px 0 12px 0';
+
+  const fileInput = document.createElement('input');
+  fileInput.type = 'file';
+  fileInput.multiple = true;
+  fileInput.style.display = 'none';
+  box.appendChild(fileInput);
+
+  const pickDeviceBtn = document.createElement('button');
+  pickDeviceBtn.type = 'button';
+  pickDeviceBtn.className = 'tool';
+  pickDeviceBtn.style.flex = '1';
+  pickDeviceBtn.style.fontSize = '12px';
+  pickDeviceBtn.style.padding = '8px 10px';
+  pickDeviceBtn.textContent = '📁 Choose from device';
+  pickDeviceBtn.title = 'Open any file from device storage';
+
+  const newTempBtn = document.createElement('button');
+  newTempBtn.type = 'button';
+  newTempBtn.className = 'tool';
+  newTempBtn.style.flex = '1';
+  newTempBtn.style.fontSize = '12px';
+  newTempBtn.style.padding = '8px 10px';
+  newTempBtn.textContent = '📄 New temporary file';
+  newTempBtn.title = 'Open empty buffer in editor';
+
+  quickRow.append(pickDeviceBtn, newTempBtn);
+  box.appendChild(quickRow);
+
   const desc = document.createElement('div');
   desc.style.fontSize = '12px';
   desc.style.color = 'var(--fg-dim, #888)';
-  desc.style.margin = '4px 0 12px 0';
-  desc.textContent = 'Enter absolute path or pick starting folder:';
+  desc.style.margin = '4px 0 8px 0';
+  desc.textContent = 'Or enter file path / pick starting location:';
   box.appendChild(desc);
 
   const input = document.createElement('input');
@@ -226,6 +258,21 @@ export function askFilePath(roots, initial = '') {
       document.removeEventListener('keydown', onKey, true);
       resolve(value);
     };
+
+    pickDeviceBtn.addEventListener('click', () => {
+      fileInput.click();
+    });
+
+    fileInput.addEventListener('change', () => {
+      if (fileInput.files?.length) {
+        finish({ type: 'files', files: Array.from(fileInput.files) });
+      }
+    });
+
+    newTempBtn.addEventListener('click', () => {
+      finish({ type: 'temp' });
+    });
+
     const onKey = (e) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -234,7 +281,8 @@ export function askFilePath(roots, initial = '') {
       } else if (e.key === 'Enter') {
         e.preventDefault();
         e.stopPropagation();
-        finish(input.value.trim() || null);
+        const val = input.value.trim();
+        finish(val ? { type: 'path', path: val } : null);
       }
     };
     document.addEventListener('keydown', onKey, true);
@@ -256,7 +304,10 @@ export function askFilePath(roots, initial = '') {
     }
 
     cancel.addEventListener('click', () => finish(null));
-    ok.addEventListener('click', () => finish(input.value.trim() || null));
+    ok.addEventListener('click', () => {
+      const val = input.value.trim();
+      finish(val ? { type: 'path', path: val } : null);
+    });
     backdrop.addEventListener('click', (e) => {
       if (e.target === backdrop) finish(null);
     });

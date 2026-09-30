@@ -609,7 +609,6 @@ Quick start:
   apk update
   apk add git         # install Git
   install-claude      # install Claude Code (Anthropic CLI)
-  install-agy         # setup Antigravity CLI (Google AGY)
   apk add nodejs npm  # install Node.js
   apk add python3     # install Python
 
@@ -623,10 +622,14 @@ EOF
     Ok(())
 }
 
-/// Creates or updates convenience scripts inside the Alpine rootfs (install-claude, install-agy).
+/// Creates or updates convenience scripts inside the Alpine rootfs (install-claude).
 pub fn ensure_helper_scripts(rootfs_path: &Path) {
     let bin_dir = rootfs_path.join("usr").join("local").join("bin");
     let _ = fs::create_dir_all(&bin_dir);
+
+    // Clean up any deprecated antigravity/agy scripts if present
+    let _ = fs::remove_file(bin_dir.join("agy"));
+    let _ = fs::remove_file(bin_dir.join("install-agy"));
 
     // 1. install-claude script (direct native binary download, fast and rock-solid on Android & Desktop)
     let claude_script = bin_dir.join("install-claude");
@@ -668,102 +671,6 @@ install-claude && exec claude "$@"
 "#;
         let _ = fs::write(&claude_bin, claude_stub);
         make_executable(&claude_bin);
-    }
-
-    // 2. install-agy script
-    let agy_script = bin_dir.join("install-agy");
-    let agy_content = r#"#!/bin/sh
-set -e
-printf "\033[1;36m=== Setting up Antigravity CLI in Alpine PRoot ===\033[0m\n"
-
-# Android architecture/sandbox check
-if [ -f /system/build.prop ] || [ -d /storage/emulated ] || [ ! -d /home ]; then
-  printf "\033[1;33mВнимание: Antigravity CLI (agy) — утилита Google для Linux x86_64 и macOS.\033[0m\n"
-  printf "На Android (ARM64) бинарник agy не поддерживается и вызывает 'Bad system call'.\n"
-  printf "\033[36mРекомендация: На Android используйте Claude Code (команда: 'claude').\033[0m\n"
-  exit 1
-fi
-
-printf "Step 1/2: Installing runtime dependencies (curl, bash, ca-certificates)...\n"
-apk update
-apk add --no-cache curl bash ca-certificates
-printf "Step 2/2: Detecting host binary and credentials...\n"
-HOST_AGY=""
-for candidate in /home/*/.local/bin/agy /root/.local/bin/agy; do
-  if [ -f "$candidate" ]; then
-    HOST_AGY="$candidate"
-    break
-  fi
-done
-
-if [ -n "$HOST_AGY" ]; then
-  mkdir -p /usr/local/bin
-  rm -f /usr/local/bin/agy
-  cat << 'AGY_EOF' > /usr/local/bin/agy
-#!/bin/sh
-GLIBC_LOADER=""
-for l in /opt/glibc/lib64/ld-linux-x86-64.so.2 /opt/glibc/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 /opt/glibc/lib64/ld-linux*.so*; do
-  if [ -f "$l" ]; then
-    GLIBC_LOADER="$l"
-    break
-  fi
-done
-
-GLIBC_LIBPATH="/opt/glibc/lib64:/opt/glibc/usr/lib64:/opt/glibc/lib/x86_64-linux-gnu:/opt/glibc/usr/lib/x86_64-linux-gnu"
-
-HOST_AGY=""
-for candidate in /home/*/.local/bin/agy /root/.local/bin/agy; do
-  if [ -f "$candidate" ]; then
-    HOST_AGY="$candidate"
-    break
-  fi
-done
-
-if [ -n "$GLIBC_LOADER" ] && [ -n "$HOST_AGY" ]; then
-  exec "$GLIBC_LOADER" --library-path "$GLIBC_LIBPATH" "$HOST_AGY" "$@"
-elif [ -n "$HOST_AGY" ]; then
-  exec "$HOST_AGY" "$@"
-else
-  echo "Error: Host agy binary not found in /home/*/.local/bin/agy" >&2
-  exit 1
-fi
-AGY_EOF
-  chmod +x /usr/local/bin/agy
-  printf "\033[32m✔ Configured host binary wrapper: %s -> /usr/local/bin/agy\033[0m\n" "$HOST_AGY"
-else
-  printf "\033[33mNotice: Host agy binary not found in /home/*/.local/bin/agy.\033[0m\n"
-  printf "If you have an agy binary, copy or symlink it to /usr/local/bin/agy.\n"
-fi
-
-for gdir in /home/*/.gemini /root/.gemini; do
-  if [ -d "$gdir" ] && [ "$gdir" != "/root/.gemini" ]; then
-    mkdir -p /root/.gemini
-    if [ -d "$gdir/antigravity-cli" ]; then
-      ln -sfn "$gdir/antigravity-cli" /root/.gemini/antigravity-cli
-      printf "\033[32m✔ Linked host Antigravity configs and tokens: %s/antigravity-cli\033[0m\n" "$gdir"
-    fi
-    break
-  fi
-done
-printf "\033[1;32m✔ Antigravity CLI setup completed!\033[0m\n"
-agy --help 2>&1 | head -n 1 || printf "Run 'agy' to start.\n"
-"#;
-    let _ = fs::write(&agy_script, agy_content);
-    make_executable(&agy_script);
-
-    // Default agy stub if on Android
-    let agy_bin = bin_dir.join("agy");
-    if !agy_bin.exists() {
-        let agy_stub = r#"#!/bin/sh
-if [ -f /system/build.prop ] || [ -d /storage/emulated ] || [ ! -d /home ]; then
-  printf "\033[1;31mAntigravity CLI (agy) не поддерживается на Android (Bad system call).\033[0m\n"
-  printf "Используйте Claude Code (команда: 'claude').\n"
-  exit 1
-fi
-install-agy && exec agy "$@"
-"#;
-        let _ = fs::write(&agy_bin, agy_stub);
-        make_executable(&agy_bin);
     }
 
     // Also ensure 00-geko-env.sh is updated with ANTHROPIC_API_KEY loader

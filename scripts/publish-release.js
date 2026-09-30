@@ -87,12 +87,12 @@ try {
 const releaseBody = `## Geko ${tagName}
 
 ### What's Changed
-- Optimized mobile Android build architecture (\`arm64-v8a\` standalone APK ~12 MB).
-- Vector SVG icons throughout file explorer, tabs, search, and topbar.
-- Markdown preview activation on tab click.
-- Proxy Manager popup visibility and UI enhancements.
-- Migration to Bun runtime for local builds and release automation.
-- Security and integrity test pipeline (dependency audit, permissions, binary hardening).
+- Support opening files directly in the editor as temporary files / buffers with graceful fallback.
+- Enhanced file dialog with device storage file picking and quick temporary file creation.
+- Improved path resolution for guest Alpine Linux PRoot environment.
+- Removed Antigravity CLI presets and background scripts.
+- Drag & drop support for arbitrary files as temporary editor tabs.
+- Full local release and test verification pipeline.
 
 ### Downloads & Checksums
 See attached APK and SHA-256 verification files below.
