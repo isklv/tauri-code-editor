@@ -11,6 +11,7 @@ import { GitPanel } from './gitpanel.js';
 import { getFileIconHtml, SVG_ICONS } from './icons.js';
 import { setupLsp } from './lsp.js';
 import { renderMarkdown } from './markdown.js';
+import { AI_API_PROVIDERS, AI_CLI_PRESETS } from './ai_presets.js';
 import { showOpenTerminalTabDialog, showProxyManagerModal } from './proxymanager.js';
 
 // ── Layout ──
@@ -2041,24 +2042,34 @@ async function openAlpineSettingsModal() {
   if (existing) existing.remove();
 
   let config;
-  let anthropicKey = '';
+  let aiKeys = { anthropic: '', openai: '', gemini: '', openrouter: '' };
+  let cliStatusList = [];
   try {
-    [config, anthropicKey] = await Promise.all([
+    [config, aiKeys, cliStatusList] = await Promise.all([
       api.getAlpineConfig().catch(() => ({ current_branch: 'v3.22', edge_enabled: false, available_branches: ['v3.22', 'v3.23', 'edge'] })),
-      api.getAnthropicApiKey().catch(() => ''),
+      api.getAiApiKeys().catch(() => ({ anthropic: '', openai: '', gemini: '', openrouter: '' })),
+      api.getAiCliStatus().catch(() => []),
     ]);
   } catch (err) {
     config = { current_branch: 'v3.22', edge_enabled: false, available_branches: ['v3.22', 'v3.23', 'edge'] };
-    anthropicKey = '';
+    aiKeys = { anthropic: '', openai: '', gemini: '', openrouter: '' };
+    cliStatusList = [];
   }
+
+  const installedMap = new Map(cliStatusList.map((s) => [s.id, Boolean(s.installed)]));
+  const configuredKeysCount = AI_API_PROVIDERS.filter((p) => Boolean(aiKeys[p.id])).length;
+  const escapeAttr = (val) =>
+    String(val || '')
+      .replace(/&/g, '&amp;')
+      .replace(/"/g, '&quot;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
 
   const branches = [
     { id: 'v3.22', name: 'v3.22 (Стабильная)', desc: 'Go 1.24, Python 3.12, Node 22' },
     { id: 'v3.23', name: 'v3.23 (Стабильная)', desc: 'Go 1.25, свежие библиотеки' },
     { id: 'edge', name: 'edge (Rolling / Новейшая)', desc: 'Go 1.27+, новейшие пакеты' },
   ];
-
-  const isAndroid = typeof navigator !== 'undefined' && navigator.userAgent.includes('Android');
 
   const overlay = document.createElement('div');
   overlay.id = 'alpine-settings-modal';
@@ -2077,25 +2088,55 @@ async function openAlpineSettingsModal() {
           ${config.edge_enabled ? '<span class="alpine-edge-pill">+ @edge</span>' : ''}
         </div>
 
-        <div class="alpine-section-title">🤖 AI-Ассистенты и CLI:</div>
-        <div class="alpine-ai-presets">
-          <div class="ai-preset-card">
-            <div class="ai-preset-header">
-              <span class="ai-preset-title">Claude Code CLI</span>
-              <span class="ai-preset-tag">@anthropic-ai/claude-code</span>
-            </div>
-            <div class="ai-preset-desc">
-              Интерактивный терминальный AI-ассистент от Anthropic. Быстрая нативная установка, полная поддержка Android (ARM64) и ПК.
-            </div>
-            <div class="ai-preset-key-row">
-              <input type="password" id="inp-anthropic-key" placeholder="ANTHROPIC_API_KEY (sk-ant-api03-...)" value="${(anthropicKey || '').replace(/"/g, '&quot;')}" />
-              <button class="btn-primary" id="btn-save-anthropic-key">Сохранить</button>
-            </div>
-            <div class="ai-preset-actions">
-              <button class="btn-secondary" id="btn-install-claude-now">📦 Установить (install-claude)</button>
-              <button class="btn-primary" id="btn-run-claude-now">▶ Запустить (claude)</button>
-            </div>
+        <details class="ai-keys-panel" ${configuredKeysCount === 0 ? 'open' : ''}>
+          <summary class="ai-keys-summary">
+            <span>🔑 API-ключи провайдеров</span>
+            <span class="ai-keys-count" id="ai-keys-count">${configuredKeysCount}/${AI_API_PROVIDERS.length} настроено</span>
+          </summary>
+          <div class="ai-keys-body">
+            ${AI_API_PROVIDERS.map(
+              (provider) => `
+              <div class="ai-preset-key-row">
+                <label class="ai-key-label" for="inp-ai-key-${provider.id}">${provider.label}</label>
+                <input
+                  type="password"
+                  id="inp-ai-key-${provider.id}"
+                  data-provider="${provider.id}"
+                  placeholder="${provider.placeholder}"
+                  value="${escapeAttr(aiKeys[provider.id])}"
+                />
+                <button class="btn-primary btn-save-ai-key" data-provider="${provider.id}">Сохранить</button>
+              </div>
+            `
+            ).join('')}
           </div>
+        </details>
+
+        <div class="alpine-section-title">🤖 AI-Ассистенты и CLI (Топ-5, native musl):</div>
+        <div class="alpine-ai-presets">
+          ${AI_CLI_PRESETS.map((preset) => {
+            const isInstalled = installedMap.get(preset.id) === true;
+            return `
+            <div class="ai-preset-card" data-preset="${preset.id}">
+              <div class="ai-preset-header">
+                <div class="ai-preset-title-wrap">
+                  <span class="ai-preset-title">${preset.name}</span>
+                  <span class="ai-preset-status ${isInstalled ? 'installed' : 'missing'}">${isInstalled ? '✓ Установлен' : 'Не установлен'}</span>
+                </div>
+                <span class="ai-preset-tag" title="${preset.stack}">${preset.tag}</span>
+              </div>
+              <div class="ai-preset-desc">${preset.description}</div>
+              <div class="ai-preset-actions">
+                <button class="btn-secondary btn-install-ai-cli" data-preset="${preset.id}">
+                  ${isInstalled ? `🔄 Обновить (${preset.installCommand})` : `📦 Установить (${preset.installCommand})`}
+                </button>
+                <button class="btn-primary btn-run-ai-cli" data-preset="${preset.id}">
+                  ▶ Запустить (${preset.command})
+                </button>
+              </div>
+            </div>
+          `;
+          }).join('')}
         </div>
 
         <div class="alpine-section-title">Ветка пакетов Alpine:</div>
@@ -2146,43 +2187,68 @@ async function openAlpineSettingsModal() {
     if (e.target === overlay) closeModal();
   });
 
-  // AI Presets handlers
-  overlay.querySelector('#btn-save-anthropic-key')?.addEventListener('click', async () => {
-    const keyVal = overlay.querySelector('#inp-anthropic-key')?.value?.trim() || '';
-    const btn = overlay.querySelector('#btn-save-anthropic-key');
-    const origText = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = '...';
-    try {
-      await api.setAnthropicApiKey(keyVal);
-      setStatus(keyVal ? 'API ключ Anthropic сохранён' : 'API ключ Anthropic удалён');
-      btn.textContent = '✓';
-      setTimeout(() => {
+  const refreshKeyCount = () => {
+    const countEl = overlay.querySelector('#ai-keys-count');
+    if (!countEl) return;
+    const n = AI_API_PROVIDERS.filter((p) => {
+      const inp = overlay.querySelector(`#inp-ai-key-${p.id}`);
+      return Boolean(inp?.value?.trim());
+    }).length;
+    countEl.textContent = `${n}/${AI_API_PROVIDERS.length} настроено`;
+  };
+
+  // AI API key handlers
+  overlay.querySelectorAll('.btn-save-ai-key').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const providerId = btn.dataset.provider;
+      const provider = AI_API_PROVIDERS.find((p) => p.id === providerId);
+      const inp = overlay.querySelector(`#inp-ai-key-${providerId}`);
+      const keyVal = inp?.value?.trim() || '';
+      const origText = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = '...';
+      try {
+        await api.setAiApiKey(providerId, keyVal);
+        refreshKeyCount();
+        const label = provider ? provider.label : providerId;
+        setStatus(keyVal ? `API ключ ${label} сохранён` : `API ключ ${label} удалён`);
+        btn.textContent = '✓';
+        setTimeout(() => {
+          btn.textContent = origText;
+          btn.disabled = false;
+        }, 1500);
+      } catch (e) {
+        setStatus(`Ошибка сохранения ключа: ${e}`, true);
         btn.textContent = origText;
         btn.disabled = false;
-      }, 1500);
-    } catch (e) {
-      setStatus(`Ошибка сохранения ключа: ${e}`, true);
-      btn.textContent = origText;
-      btn.disabled = false;
-    }
-  });
-
-  overlay.querySelector('#btn-install-claude-now')?.addEventListener('click', async () => {
-    closeModal();
-    await openTerminalTab({
-      shellMode: 'alpine',
-      initCommand: 'install-claude',
-      customTitle: 'Install Claude',
+      }
     });
   });
 
-  overlay.querySelector('#btn-run-claude-now')?.addEventListener('click', async () => {
-    closeModal();
-    await openTerminalTab({
-      shellMode: 'alpine',
-      initCommand: 'claude',
-      customTitle: 'Claude Code',
+  // Top-5 AI CLI install/launch handlers
+  overlay.querySelectorAll('.btn-install-ai-cli').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const preset = AI_CLI_PRESETS.find((p) => p.id === btn.dataset.preset);
+      if (!preset) return;
+      closeModal();
+      await openTerminalTab({
+        shellMode: 'alpine',
+        initCommand: preset.installCommand,
+        customTitle: preset.installTitle,
+      });
+    });
+  });
+
+  overlay.querySelectorAll('.btn-run-ai-cli').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const preset = AI_CLI_PRESETS.find((p) => p.id === btn.dataset.preset);
+      if (!preset) return;
+      closeModal();
+      await openTerminalTab({
+        shellMode: 'alpine',
+        initCommand: preset.command,
+        customTitle: preset.tabTitle,
+      });
     });
   });
 

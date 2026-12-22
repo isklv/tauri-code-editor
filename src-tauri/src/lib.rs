@@ -1218,6 +1218,21 @@ fn get_anthropic_api_key(app: AppHandle) -> Result<String, String> {
     linux_env::get_anthropic_api_key(&app)
 }
 
+#[tauri::command]
+fn set_ai_api_key(app: AppHandle, provider: String, key: String) -> Result<(), String> {
+    linux_env::set_ai_api_key(&app, &provider, &key)
+}
+
+#[tauri::command]
+fn get_ai_api_keys(app: AppHandle) -> Result<linux_env::AiApiKeys, String> {
+    linux_env::get_ai_api_keys(&app)
+}
+
+#[tauri::command]
+fn get_ai_cli_status(app: AppHandle) -> Result<Vec<linux_env::AiCliStatus>, String> {
+    linux_env::get_ai_cli_status(&app)
+}
+
 // ── Git commands ──
 
 #[tauri::command]
@@ -1445,6 +1460,9 @@ pub fn run() {
             remove_linux_env,
             set_anthropic_api_key,
             get_anthropic_api_key,
+            set_ai_api_key,
+            get_ai_api_keys,
+            get_ai_cli_status,
             git_status,
             git_stage,
             git_unstage,

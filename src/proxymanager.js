@@ -8,6 +8,7 @@
  */
 
 import * as api from './api.js';
+import { AI_CLI_PRESETS, resolveAiPresetTitle } from './ai_presets.js';
 import { SVG_ICONS } from './icons.js';
 
 const STORAGE_KEY = 'geko_proxies';
@@ -154,8 +155,6 @@ export function showOpenTerminalTabDialog() {
     envGroup.appendChild(envSelect);
     form.appendChild(envGroup);
 
-    const isAndroid = typeof navigator !== 'undefined' && navigator.userAgent.includes('Android');
-
     // Startup Tool / Preset selector group
     const cmdGroup = document.createElement('div');
     cmdGroup.className = 'form-group';
@@ -165,10 +164,20 @@ export function showOpenTerminalTabDialog() {
     const cmdSelect = document.createElement('select');
     cmdSelect.id = 'term-cmd-select';
     cmdSelect.className = 'modal-select';
+    const launchOptions = AI_CLI_PRESETS.map(
+      (p) => `<option value="${p.command}">🤖 ${p.name} (${p.command})</option>`
+    ).join('');
+    const installOptions = AI_CLI_PRESETS.map(
+      (p) => `<option value="${p.installCommand}">📦 Install ${p.name} (${p.installCommand})</option>`
+    ).join('');
     cmdSelect.innerHTML = `
       <option value="">🐚 Interactive Shell (sh)</option>
-      <option value="claude">🤖 Claude Code (claude)</option>
-      <option value="install-claude">📦 Install Claude Code (preset)</option>
+      <optgroup label="AI CLI Assistants (Top 5)">
+        ${launchOptions}
+      </optgroup>
+      <optgroup label="Install / Update AI CLI">
+        ${installOptions}
+      </optgroup>
     `;
     cmdGroup.appendChild(cmdSelect);
     form.appendChild(cmdGroup);
@@ -177,10 +186,10 @@ export function showOpenTerminalTabDialog() {
     const infoBox = document.createElement('div');
     infoBox.className = 'proxy-info-hint';
     infoBox.innerHTML = `
-      <div class="hint-title">⚡ Claude Code Ready</div>
+      <div class="hint-title">⚡ Top-5 Native AI CLI Ready</div>
       <div class="hint-text">
-        Встроен быстрый скрипт <code>install-claude</code> (нативный ARM64/x86_64).
-        Переменные прокси (<code>ALL_PROXY</code>, <code>HTTP_PROXY</code>) автоматически применяются ко всем AI-запросам.
+        Встроены установщики для <code>opencode</code>, <code>codex</code>, <code>claude</code>, <code>crush</code> и <code>goose</code> (нативные musl ARM64/x86_64).
+        Переменные прокси (<code>ALL_PROXY</code>, <code>HTTP_PROXY</code>) и API-ключи применяются автоматически.
       </div>
     `;
     form.appendChild(infoBox);
@@ -266,11 +275,7 @@ export function showOpenTerminalTabDialog() {
         shellMode,
         proxyConfig,
         initCommand: cmdPreset || null,
-        customTitle: cmdPreset === 'claude'
-          ? 'Claude Code'
-          : (cmdPreset === 'install-claude'
-            ? 'Install Claude'
-            : null),
+        customTitle: resolveAiPresetTitle(cmdPreset),
       });
     }
 

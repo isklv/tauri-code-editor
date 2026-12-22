@@ -282,6 +282,31 @@ export async function getAnthropicApiKey() {
   return invoke('get_anthropic_api_key');
 }
 
+export async function setAiApiKey(provider, key) {
+  if (!isTauri) return;
+  return invoke('set_ai_api_key', { provider, key });
+}
+
+export async function getAiApiKeys() {
+  if (!isTauri) {
+    return { anthropic: '', openai: '', gemini: '', openrouter: '' };
+  }
+  return invoke('get_ai_api_keys');
+}
+
+export async function getAiCliStatus() {
+  if (!isTauri) {
+    return [
+      { id: 'opencode', installed: false },
+      { id: 'codex', installed: false },
+      { id: 'claude', installed: false },
+      { id: 'crush', installed: false },
+      { id: 'goose', installed: false },
+    ];
+  }
+  return invoke('get_ai_cli_status');
+}
+
 export async function onLinuxEnvProgress(callback) {
   if (!isTauri) return () => {};
   return listen('linux-env://progress', (event) => callback(event.payload));

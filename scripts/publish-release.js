@@ -87,12 +87,11 @@ try {
 const releaseBody = `## Geko ${tagName}
 
 ### What's Changed
-- Support opening files directly in the editor as temporary files / buffers with graceful fallback.
-- Enhanced file dialog with device storage file picking and quick temporary file creation.
-- Improved path resolution for guest Alpine Linux PRoot environment.
-- Removed Antigravity CLI presets and background scripts.
-- Drag & drop support for arbitrary files as temporary editor tabs.
-- Full local release and test verification pipeline.
+- Added native Alpine Linux (\`musl\` ARM64 / x86_64) support for Top-5 AI CLI coding assistants: **OpenCode**, **OpenAI Codex CLI**, **Claude Code**, **Crush (Charm)**, and **Goose**.
+- Added one-click install scripts (\`install-opencode\`, \`install-codex\`, \`install-claude\`, \`install-crush\`, \`install-goose\`) and auto-runner stubs in \`/usr/local/bin\`.
+- Improved Claude Code Alpine setup with \`libgcc\`/\`libstdc++\`, \`USE_BUILTIN_RIPGREP=0\`, and official installer fallback.
+- Added multi-provider API key management (\`ANTHROPIC_API_KEY\`, \`OPENAI_API_KEY\`, \`GEMINI_API_KEY\`, \`OPENROUTER_API_KEY\`) with automatic shell export and live CLI installation status badges in Alpine Settings.
+- Added Top-5 AI CLI launch and install presets to the terminal launcher dialog with automatic proxy forwarding.
 
 ### Downloads & Checksums
 See attached APK and SHA-256 verification files below.

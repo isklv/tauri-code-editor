@@ -422,3 +422,81 @@ fn ensure_starter_project_creates_readme_and_removes_legacy_files() {
     assert!(content.contains("Changelog"));
     assert!(content.contains("v0.1.0"));
 }
+
+#[test]
+fn top5_ai_cli_helpers_stubs_and_status_detection() {
+    use tauri_code_editor::linux_env::{ai_cli_status_for_rootfs, ensure_helper_scripts};
+
+    let rootfs = temp_dir("ai-cli-helpers");
+    ensure_helper_scripts(&rootfs);
+
+    let bin_dir = rootfs.join("usr/local/bin");
+    let expected = ["opencode", "codex", "claude", "crush", "goose"];
+    for id in expected {
+        assert!(
+            bin_dir.join(format!("install-{id}")).is_file(),
+            "missing install-{id} helper script"
+        );
+        assert!(bin_dir.join(id).is_file(), "missing {id} auto-runner stub");
+    }
+
+    // Stubs alone must be reported as not installed.
+    let initial = ai_cli_status_for_rootfs(&rootfs);
+    assert_eq!(initial.len(), 5);
+    assert!(
+        initial.iter().all(|s| !s.installed),
+        "auto-runner stubs should not count as installed: {initial:?}"
+    );
+
+    // Replace two stubs with real binaries (ELF header bytes).
+    let fake_elf = b"\x7fELF\x02\x01\x01\x00fake-binary-payload";
+    fs::write(bin_dir.join("opencode"), fake_elf).unwrap();
+    fs::write(bin_dir.join("codex"), fake_elf).unwrap();
+
+    // Re-running ensure_helper_scripts must never overwrite real binaries.
+    ensure_helper_scripts(&rootfs);
+    assert_eq!(fs::read(bin_dir.join("opencode")).unwrap(), fake_elf);
+    assert_eq!(fs::read(bin_dir.join("codex")).unwrap(), fake_elf);
+
+    let after = ai_cli_status_for_rootfs(&rootfs);
+    let is_installed = |name: &str| after.iter().find(|s| s.id == name).unwrap().installed;
+    assert!(is_installed("opencode"));
+    assert!(is_installed("codex"));
+    assert!(!is_installed("claude"));
+    assert!(!is_installed("crush"));
+    assert!(!is_installed("goose"));
+
+    // Verify 00-geko-env.sh exports all provider keys and USE_BUILTIN_RIPGREP.
+    let env_sh = fs::read_to_string(rootfs.join("etc/profile.d/00-geko-env.sh")).unwrap();
+    assert!(env_sh.contains("ANTHROPIC_API_KEY"));
+    assert!(env_sh.contains("OPENAI_API_KEY"));
+    assert!(env_sh.contains("GEMINI_API_KEY"));
+    assert!(env_sh.contains("OPENROUTER_API_KEY"));
+    assert!(env_sh.contains("USE_BUILTIN_RIPGREP"));
+}
+
+#[test]
+fn ai_api_keys_round_trip_clear_and_reject_unknown_provider() {
+    use tauri_code_editor::linux_env::{get_ai_api_keys_from_rootfs, set_ai_api_key_in_rootfs};
+
+    let rootfs = temp_dir("ai-api-keys");
+
+    set_ai_api_key_in_rootfs(&rootfs, "anthropic", "  anth-demo-1  ").unwrap();
+    set_ai_api_key_in_rootfs(&rootfs, "openai", "openai-demo-2").unwrap();
+    set_ai_api_key_in_rootfs(&rootfs, "gemini", "gemini-demo-3").unwrap();
+    set_ai_api_key_in_rootfs(&rootfs, "openrouter", "or-demo-4").unwrap();
+
+    let keys = get_ai_api_keys_from_rootfs(&rootfs);
+    assert_eq!(keys.anthropic, "anth-demo-1");
+    assert_eq!(keys.openai, "openai-demo-2");
+    assert_eq!(keys.gemini, "gemini-demo-3");
+    assert_eq!(keys.openrouter, "or-demo-4");
+
+    // Clearing a key removes the underlying file and reads back empty.
+    set_ai_api_key_in_rootfs(&rootfs, "openai", "   ").unwrap();
+    assert!(!rootfs.join("root/.openai_key").exists());
+    assert_eq!(get_ai_api_keys_from_rootfs(&rootfs).openai, "");
+
+    // Unknown or traversal provider names are rejected.
+    assert!(set_ai_api_key_in_rootfs(&rootfs, "../etc/passwd", "nope").is_err());
+}

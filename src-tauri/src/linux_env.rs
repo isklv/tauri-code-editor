@@ -39,6 +39,27 @@ pub struct AlpineConfig {
     pub available_branches: Vec<String>,
 }
 
+#[derive(Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct AiApiKeys {
+    pub anthropic: String,
+    pub openai: String,
+    pub gemini: String,
+    pub openrouter: String,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct AiCliStatus {
+    pub id: String,
+    pub installed: bool,
+}
+
+/// Marker line placed in auto-runner stub scripts so we can distinguish them
+/// from a real installed binary (and safely refresh stubs on upgrade).
+const AUTO_STUB_MARKER: &str = "# GEKO-AUTO-STUB";
+
+/// Top-5 AI CLI tools supported natively on Alpine Linux (aarch64/x86_64 musl).
+const AI_CLI_IDS: [&str; 5] = ["opencode", "codex", "claude", "crush", "goose"];
+
 #[derive(Serialize, Clone, Debug)]
 pub struct ProgressPayload {
     pub step: String,
@@ -499,9 +520,20 @@ fn env_script_contents(rootfs: &Path) -> String {
 export BUN_INSTALL="/root/.bun"
 export TMPDIR="/tmp"
 export GOTMPDIR="/tmp"
+export USE_BUILTIN_RIPGREP="0"
 
-if [ -f "/root/.anthropic_key" ]; then
-  export ANTHROPIC_API_KEY="$(cat /root/.anthropic_key | tr -d '\r\n')"
+if [ -s "/root/.anthropic_key" ]; then
+  export ANTHROPIC_API_KEY="$(tr -d '\r\n' < /root/.anthropic_key)"
+fi
+if [ -s "/root/.openai_key" ]; then
+  export OPENAI_API_KEY="$(tr -d '\r\n' < /root/.openai_key)"
+fi
+if [ -s "/root/.gemini_key" ]; then
+  export GEMINI_API_KEY="$(tr -d '\r\n' < /root/.gemini_key)"
+  export GOOGLE_API_KEY="$GEMINI_API_KEY"
+fi
+if [ -s "/root/.openrouter_key" ]; then
+  export OPENROUTER_API_KEY="$(tr -d '\r\n' < /root/.openrouter_key)"
 fi
 
 # Go looks its own tools up with exec.LookPath, which probes them using
@@ -608,9 +640,15 @@ Package manager: apk
 Quick start:
   apk update
   apk add git         # install Git
-  install-claude      # install Claude Code (Anthropic CLI)
   apk add nodejs npm  # install Node.js
   apk add python3     # install Python
+
+AI CLI assistants (native musl builds):
+  install-opencode    # OpenCode (multi-provider + local LLMs)
+  install-codex       # OpenAI Codex CLI (Rust)
+  install-claude      # Claude Code (Anthropic)
+  install-crush       # Crush by Charm (Go)
+  install-goose       # Goose (Rust + MCP)
 
 EOF
 "#;
@@ -622,7 +660,40 @@ EOF
     Ok(())
 }
 
-/// Creates or updates convenience scripts inside the Alpine rootfs (install-claude).
+/// Returns true if `path` is one of Geko's auto-runner stubs (either with the
+/// explicit marker or the legacy stub from earlier builds).
+fn is_auto_stub(path: &Path) -> bool {
+    let Ok(bytes) = fs::read(path) else {
+        return false;
+    };
+    if bytes.len() > 2048 {
+        return false;
+    }
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return false;
+    };
+    text.contains(AUTO_STUB_MARKER)
+        || (text.starts_with("#!/bin/sh") && text.contains("Installing now via 'install-"))
+}
+
+fn write_auto_stub(bin_dir: &Path, cmd: &str, display_name: &str, installer: &str) {
+    let target = bin_dir.join(cmd);
+    if target.exists() && !is_auto_stub(&target) {
+        return;
+    }
+    let stub = format!(
+        "#!/bin/sh\n\
+{AUTO_STUB_MARKER}\n\
+printf \"\\033[1;33m{display_name} is not installed yet!\\033[0m\\n\"\n\
+printf \"Installing now via '{installer}'...\\n\\n\"\n\
+{installer} && exec /usr/local/bin/{cmd} \"$@\"\n"
+    );
+    let _ = fs::write(&target, stub);
+    make_executable(&target);
+}
+
+/// Creates or updates convenience scripts inside the Alpine rootfs for the
+/// top-5 native musl AI CLI tools: OpenCode, Codex, Claude Code, Crush, Goose.
 pub fn ensure_helper_scripts(rootfs_path: &Path) {
     let bin_dir = rootfs_path.join("usr").join("local").join("bin");
     let _ = fs::create_dir_all(&bin_dir);
@@ -631,14 +702,103 @@ pub fn ensure_helper_scripts(rootfs_path: &Path) {
     let _ = fs::remove_file(bin_dir.join("agy"));
     let _ = fs::remove_file(bin_dir.join("install-agy"));
 
-    // 1. install-claude script (direct native binary download, fast and rock-solid on Android & Desktop)
+    // 1. install-opencode (anomalyco/opencode native musl release)
+    let opencode_script = bin_dir.join("install-opencode");
+    let opencode_content = r#"#!/bin/sh
+set -e
+printf "\033[1;36m=== Installing OpenCode in Alpine PRoot ===\033[0m\n"
+printf "Step 1/2: Installing runtime dependencies (git, ripgrep, curl, ca-certificates, libgcc, libstdc++)...\n"
+apk update
+apk add --no-cache git ripgrep curl ca-certificates libgcc libstdc++
+
+printf "Step 2/2: Downloading standalone OpenCode binary...\n"
+ARCH=$(uname -m)
+case "$ARCH" in
+  aarch64|arm64) PKG_ARCH="linux-arm64-musl" ;;
+  x86_64|amd64) PKG_ARCH="linux-x64-musl" ;;
+  *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;;
+esac
+
+TMP_WORK=$(mktemp -d)
+trap 'rm -rf "$TMP_WORK"' EXIT
+
+URL="https://github.com/anomalyco/opencode/releases/latest/download/opencode-${PKG_ARCH}.tar.gz"
+printf "Fetching %s...\n" "$URL"
+curl -fsSL "$URL" -o "$TMP_WORK/opencode.tar.gz"
+tar -xzf "$TMP_WORK/opencode.tar.gz" -C "$TMP_WORK"
+
+BIN=$(find "$TMP_WORK" -type f -name 'opencode' | head -n 1)
+if [ -z "$BIN" ]; then
+  echo "Could not find opencode binary inside archive" >&2
+  exit 1
+fi
+
+cp "$BIN" /usr/local/bin/opencode.new
+chmod +x /usr/local/bin/opencode.new
+mv -f /usr/local/bin/opencode.new /usr/local/bin/opencode
+
+printf "\033[1;32m✔ OpenCode successfully installed!\033[0m\n"
+/usr/local/bin/opencode --version 2>/dev/null || true
+printf "\033[90mTip: Run 'opencode' to start. Supports Anthropic, OpenAI, Gemini, OpenRouter & local models.\033[0m\n"
+"#;
+    let _ = fs::write(&opencode_script, opencode_content);
+    make_executable(&opencode_script);
+    write_auto_stub(&bin_dir, "opencode", "OpenCode", "install-opencode");
+
+    // 2. install-codex (openai/codex static Rust musl release)
+    let codex_script = bin_dir.join("install-codex");
+    let codex_content = r#"#!/bin/sh
+set -e
+printf "\033[1;36m=== Installing OpenAI Codex CLI in Alpine PRoot ===\033[0m\n"
+printf "Step 1/2: Installing runtime dependencies (git, curl, ca-certificates)...\n"
+apk update
+apk add --no-cache git curl ca-certificates
+
+printf "Step 2/2: Downloading standalone Codex CLI binary...\n"
+ARCH=$(uname -m)
+case "$ARCH" in
+  aarch64|arm64) TRIPLE="aarch64-unknown-linux-musl" ;;
+  x86_64|amd64) TRIPLE="x86_64-unknown-linux-musl" ;;
+  *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;;
+esac
+
+TMP_WORK=$(mktemp -d)
+trap 'rm -rf "$TMP_WORK"' EXIT
+
+URL="https://github.com/openai/codex/releases/latest/download/codex-${TRIPLE}.tar.gz"
+printf "Fetching %s...\n" "$URL"
+curl -fsSL "$URL" -o "$TMP_WORK/codex.tar.gz"
+tar -xzf "$TMP_WORK/codex.tar.gz" -C "$TMP_WORK"
+
+BIN=$(find "$TMP_WORK" -type f \( -name 'codex' -o -name "codex-${TRIPLE}" \) | head -n 1)
+if [ -z "$BIN" ]; then
+  BIN=$(find "$TMP_WORK" -type f ! -name '*.tar.gz' ! -name '*.txt' ! -name '*.md' | head -n 1)
+fi
+if [ -z "$BIN" ]; then
+  echo "Could not find codex binary inside archive" >&2
+  exit 1
+fi
+
+cp "$BIN" /usr/local/bin/codex.new
+chmod +x /usr/local/bin/codex.new
+mv -f /usr/local/bin/codex.new /usr/local/bin/codex
+
+printf "\033[1;32m✔ OpenAI Codex CLI successfully installed!\033[0m\n"
+/usr/local/bin/codex --version 2>/dev/null || true
+printf "\033[90mTip: Run 'codex' to start. Ensure OPENAI_API_KEY is configured.\033[0m\n"
+"#;
+    let _ = fs::write(&codex_script, codex_content);
+    make_executable(&codex_script);
+    write_auto_stub(&bin_dir, "codex", "OpenAI Codex CLI", "install-codex");
+
+    // 3. install-claude (Anthropic standalone musl binary with official installer fallback)
     let claude_script = bin_dir.join("install-claude");
     let claude_content = r#"#!/bin/sh
 set -e
 printf "\033[1;36m=== Installing Claude Code in Alpine PRoot ===\033[0m\n"
-printf "Step 1/2: Installing runtime dependencies (git, ripgrep, curl, ca-certificates)...\n"
+printf "Step 1/2: Installing runtime dependencies (git, ripgrep, curl, ca-certificates, libgcc, libstdc++)...\n"
 apk update
-apk add --no-cache git ripgrep curl ca-certificates
+apk add --no-cache git ripgrep curl ca-certificates libgcc libstdc++
 
 printf "Step 2/2: Downloading standalone Claude Code binary...\n"
 ARCH=$(uname -m)
@@ -648,32 +808,146 @@ case "$ARCH" in
   *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;;
 esac
 
-LATEST_VER=$(curl -s "https://registry.npmjs.org/@anthropic-ai/claude-code" | grep -o '"latest":"[^"]*"' | cut -d'"' -f4 || echo "2.1.283")
-[ -z "$LATEST_VER" ] && LATEST_VER="2.1.283"
-printf "Fetching @anthropic-ai/claude-code-%s version %s...\n" "$PKG_ARCH" "$LATEST_VER"
-curl -sL "https://registry.npmjs.org/@anthropic-ai/claude-code-${PKG_ARCH}/-/claude-code-${PKG_ARCH}-${LATEST_VER}.tgz" | tar -xz -C /usr/local/bin --strip-components=1 package/claude
-chmod +x /usr/local/bin/claude
+TMP_WORK=$(mktemp -d)
+trap 'rm -rf "$TMP_WORK"' EXIT
+
+INSTALLED=0
+LATEST_VER=$(curl -fsSL "https://registry.npmjs.org/@anthropic-ai/claude-code" 2>/dev/null | grep -o '"latest":"[^"]*"' | cut -d'"' -f4 || true)
+if [ -n "$LATEST_VER" ]; then
+  printf "Fetching @anthropic-ai/claude-code-%s version %s...\n" "$PKG_ARCH" "$LATEST_VER"
+  if curl -fsSL "https://registry.npmjs.org/@anthropic-ai/claude-code-${PKG_ARCH}/-/claude-code-${PKG_ARCH}-${LATEST_VER}.tgz" -o "$TMP_WORK/claude.tgz"; then
+    tar -xzf "$TMP_WORK/claude.tgz" -C "$TMP_WORK"
+    BIN=$(find "$TMP_WORK" -type f -name 'claude' | head -n 1)
+    if [ -n "$BIN" ]; then
+      cp "$BIN" /usr/local/bin/claude.new
+      chmod +x /usr/local/bin/claude.new
+      mv -f /usr/local/bin/claude.new /usr/local/bin/claude
+      INSTALLED=1
+    fi
+  fi
+fi
+
+if [ "$INSTALLED" -eq 0 ]; then
+  printf "Fallback: running official claude.ai installer...\n"
+  apk add --no-cache bash
+  curl -fsSL https://claude.ai/install.sh | bash
+  if [ -x "/root/.local/bin/claude" ]; then
+    ln -sf /root/.local/bin/claude /usr/local/bin/claude
+  fi
+fi
 
 printf "\033[1;32m✔ Claude Code successfully installed!\033[0m\n"
-claude --version 2>/dev/null || true
+/usr/local/bin/claude --version 2>/dev/null || true
 printf "\033[90mTip: Run 'claude' to start. Ensure ANTHROPIC_API_KEY is configured.\033[0m\n"
 "#;
     let _ = fs::write(&claude_script, claude_content);
     make_executable(&claude_script);
+    write_auto_stub(&bin_dir, "claude", "Claude Code", "install-claude");
 
-    // Auto-runner stub for claude if invoked before manual install
-    let claude_bin = bin_dir.join("claude");
-    if !claude_bin.exists() {
-        let claude_stub = r#"#!/bin/sh
-printf "\033[1;33mClaude Code is not installed yet!\033[0m\n"
-printf "Installing now via 'install-claude'...\n\n"
-install-claude && exec claude "$@"
+    // 4. install-crush (charmbracelet/crush static Go release)
+    let crush_script = bin_dir.join("install-crush");
+    let crush_content = r#"#!/bin/sh
+set -e
+printf "\033[1;36m=== Installing Crush (Charm) in Alpine PRoot ===\033[0m\n"
+printf "Step 1/2: Installing runtime dependencies (git, curl, ca-certificates)...\n"
+apk update
+apk add --no-cache git curl ca-certificates
+
+printf "Step 2/2: Downloading standalone Crush binary...\n"
+ARCH=$(uname -m)
+case "$ARCH" in
+  aarch64|arm64) GO_ARCH="arm64" ;;
+  x86_64|amd64) GO_ARCH="x86_64" ;;
+  *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;;
+esac
+
+TMP_WORK=$(mktemp -d)
+trap 'rm -rf "$TMP_WORK"' EXIT
+
+LATEST_URL=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/charmbracelet/crush/releases/latest")
+TAG=$(printf "%s" "$LATEST_URL" | sed 's|.*/tag/||')
+VER=${TAG#v}
+if [ -z "$TAG" ] || [ "$TAG" = "$LATEST_URL" ]; then
+  echo "Failed to resolve latest Crush release tag" >&2
+  exit 1
+fi
+
+URL="https://github.com/charmbracelet/crush/releases/download/${TAG}/crush_${VER}_Linux_${GO_ARCH}.tar.gz"
+printf "Fetching %s...\n" "$URL"
+curl -fsSL "$URL" -o "$TMP_WORK/crush.tar.gz"
+tar -xzf "$TMP_WORK/crush.tar.gz" -C "$TMP_WORK"
+
+BIN=$(find "$TMP_WORK" -type f -name 'crush' | head -n 1)
+if [ -z "$BIN" ]; then
+  echo "Could not find crush binary inside archive" >&2
+  exit 1
+fi
+
+cp "$BIN" /usr/local/bin/crush.new
+chmod +x /usr/local/bin/crush.new
+mv -f /usr/local/bin/crush.new /usr/local/bin/crush
+
+printf "\033[1;32m✔ Crush successfully installed!\033[0m\n"
+/usr/local/bin/crush --version 2>/dev/null || true
+printf "\033[90mTip: Run 'crush' to start. Supports Anthropic, OpenAI, Gemini, OpenRouter & local models.\033[0m\n"
 "#;
-        let _ = fs::write(&claude_bin, claude_stub);
-        make_executable(&claude_bin);
-    }
+    let _ = fs::write(&crush_script, crush_content);
+    make_executable(&crush_script);
+    write_auto_stub(&bin_dir, "crush", "Crush", "install-crush");
 
-    // Also ensure 00-geko-env.sh is updated with ANTHROPIC_API_KEY loader
+    // 5. install-goose (aaif-goose/goose portable Rust musl release)
+    let goose_script = bin_dir.join("install-goose");
+    let goose_content = r#"#!/bin/sh
+set -e
+printf "\033[1;36m=== Installing Goose in Alpine PRoot ===\033[0m\n"
+printf "Step 1/2: Installing runtime dependencies (git, curl, ca-certificates, bzip2, libgcc, libstdc++)...\n"
+apk update
+apk add --no-cache git curl ca-certificates bzip2 libgcc libstdc++
+
+printf "Step 2/2: Downloading standalone Goose binary...\n"
+ARCH=$(uname -m)
+case "$ARCH" in
+  aarch64|arm64) TRIPLE="aarch64-unknown-linux-musl" ;;
+  x86_64|amd64) TRIPLE="x86_64-unknown-linux-musl" ;;
+  *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;;
+esac
+
+TMP_WORK=$(mktemp -d)
+trap 'rm -rf "$TMP_WORK"' EXIT
+
+BZ2_URL="https://github.com/aaif-goose/goose/releases/latest/download/goose-${TRIPLE}.tar.bz2"
+GZ_URL="https://github.com/aaif-goose/goose/releases/latest/download/goose-${TRIPLE}.tar.gz"
+
+if curl -fsSL "$BZ2_URL" -o "$TMP_WORK/goose.tar.bz2"; then
+  printf "Downloaded %s\n" "$BZ2_URL"
+  bzip2 -dc "$TMP_WORK/goose.tar.bz2" | tar -x -C "$TMP_WORK"
+elif curl -fsSL "$GZ_URL" -o "$TMP_WORK/goose.tar.gz"; then
+  printf "Downloaded %s\n" "$GZ_URL"
+  tar -xzf "$TMP_WORK/goose.tar.gz" -C "$TMP_WORK"
+else
+  echo "Failed to download Goose release archive for ${TRIPLE}" >&2
+  exit 1
+fi
+
+BIN=$(find "$TMP_WORK" -type f -name 'goose' | head -n 1)
+if [ -z "$BIN" ]; then
+  echo "Could not find goose binary inside archive" >&2
+  exit 1
+fi
+
+cp "$BIN" /usr/local/bin/goose.new
+chmod +x /usr/local/bin/goose.new
+mv -f /usr/local/bin/goose.new /usr/local/bin/goose
+
+printf "\033[1;32m✔ Goose successfully installed!\033[0m\n"
+/usr/local/bin/goose --version 2>/dev/null || true
+printf "\033[90mTip: Run 'goose configure' or 'goose session' to start.\033[0m\n"
+"#;
+    let _ = fs::write(&goose_script, goose_content);
+    make_executable(&goose_script);
+    write_auto_stub(&bin_dir, "goose", "Goose", "install-goose");
+
+    // Also ensure 00-geko-env.sh is updated with API key loaders and Alpine env tweaks
     let profile_d = rootfs_path.join("etc").join("profile.d");
     let _ = fs::create_dir_all(&profile_d);
     let env_script = profile_d.join("00-geko-env.sh");
@@ -1121,24 +1395,105 @@ pub fn set_alpine_branch(
     Ok(())
 }
 
+fn ai_key_filename(provider: &str) -> Result<&'static str, String> {
+    match provider {
+        "anthropic" => Ok(".anthropic_key"),
+        "openai" => Ok(".openai_key"),
+        "gemini" => Ok(".gemini_key"),
+        "openrouter" => Ok(".openrouter_key"),
+        _ => Err(format!("unsupported AI provider: {provider}")),
+    }
+}
+
+fn read_key_file(rootfs: &Path, filename: &str) -> String {
+    let key_file = rootfs.join("root").join(filename);
+    fs::read_to_string(key_file)
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
+/// Sets or clears an AI provider API key file inside the given rootfs.
+pub fn set_ai_api_key_in_rootfs(rootfs: &Path, provider: &str, key: &str) -> Result<(), String> {
+    let filename = ai_key_filename(provider)?;
+    let root_dir = rootfs.join("root");
+    fs::create_dir_all(&root_dir)
+        .map_err(|e| format!("failed to prepare root home for {provider} key: {e}"))?;
+    let key_file = root_dir.join(filename);
+    let trimmed = key.trim();
+    if trimmed.is_empty() {
+        if key_file.exists() {
+            fs::remove_file(&key_file)
+                .map_err(|e| format!("failed to remove {provider} key: {e}"))?;
+        }
+    } else {
+        fs::write(&key_file, trimmed)
+            .map_err(|e| format!("failed to write {provider} key: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&key_file, fs::Permissions::from_mode(0o600));
+        }
+    }
+    ensure_helper_scripts(rootfs);
+    Ok(())
+}
+
+/// Reads all configured AI provider API keys from the given rootfs.
+pub fn get_ai_api_keys_from_rootfs(rootfs: &Path) -> AiApiKeys {
+    AiApiKeys {
+        anthropic: read_key_file(rootfs, ".anthropic_key"),
+        openai: read_key_file(rootfs, ".openai_key"),
+        gemini: read_key_file(rootfs, ".gemini_key"),
+        openrouter: read_key_file(rootfs, ".openrouter_key"),
+    }
+}
+
+/// Reports which of the top-5 AI CLI tools have a real binary installed
+/// (distinguishing them from Geko's auto-runner stubs).
+pub fn ai_cli_status_for_rootfs(rootfs: &Path) -> Vec<AiCliStatus> {
+    let usr_local_bin = rootfs.join("usr").join("local").join("bin");
+    let root_local_bin = rootfs.join("root").join(".local").join("bin");
+    AI_CLI_IDS
+        .iter()
+        .map(|&id| {
+            let primary = usr_local_bin.join(id);
+            let fallback = root_local_bin.join(id);
+            let installed_primary =
+                fs::symlink_metadata(&primary).is_ok() && !is_auto_stub(&primary);
+            let installed_fallback =
+                fs::symlink_metadata(&fallback).is_ok() && !is_auto_stub(&fallback);
+            AiCliStatus {
+                id: id.to_string(),
+                installed: installed_primary || installed_fallback,
+            }
+        })
+        .collect()
+}
+
+/// Sets or updates an AI provider API key inside the Alpine rootfs.
+pub fn set_ai_api_key(app: &AppHandle, provider: &str, key: &str) -> Result<(), String> {
+    let rootfs = rootfs_dir(app)?;
+    set_ai_api_key_in_rootfs(&rootfs, provider, key)
+}
+
+/// Reads all configured AI provider API keys from the Alpine rootfs.
+pub fn get_ai_api_keys(app: &AppHandle) -> Result<AiApiKeys, String> {
+    let rootfs = rootfs_dir(app)?;
+    Ok(get_ai_api_keys_from_rootfs(&rootfs))
+}
+
+/// Reports installation status for all top-5 AI CLI tools in the Alpine rootfs.
+pub fn get_ai_cli_status(app: &AppHandle) -> Result<Vec<AiCliStatus>, String> {
+    let rootfs = rootfs_dir(app)?;
+    Ok(ai_cli_status_for_rootfs(&rootfs))
+}
+
 /// Sets or updates the ANTHROPIC_API_KEY inside the Alpine rootfs.
 pub fn set_anthropic_api_key(app: &AppHandle, key: &str) -> Result<(), String> {
-    let rootfs = rootfs_dir(app)?;
-    let key_file = rootfs.join("root").join(".anthropic_key");
-    fs::write(key_file, key.trim()).map_err(|e| format!("failed to write Anthropic key: {e}"))?;
-    ensure_helper_scripts(&rootfs);
-    Ok(())
+    set_ai_api_key(app, "anthropic", key)
 }
 
 /// Reads the currently configured ANTHROPIC_API_KEY from the Alpine rootfs.
 pub fn get_anthropic_api_key(app: &AppHandle) -> Result<String, String> {
-    let rootfs = rootfs_dir(app)?;
-    let key_file = rootfs.join("root").join(".anthropic_key");
-    if key_file.exists() {
-        fs::read_to_string(key_file)
-            .map(|s| s.trim().to_string())
-            .map_err(|e| format!("failed to read Anthropic key: {e}"))
-    } else {
-        Ok(String::new())
-    }
+    Ok(get_ai_api_keys(app)?.anthropic)
 }

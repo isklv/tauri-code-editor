@@ -2055,16 +2055,65 @@ button.tool.primary:hover {
 /* ── Alpine Linux Settings Modal ── */
 
 .alpine-modal {
-  width: 500px;
+  width: 560px;
   max-width: 95vw;
   max-height: 90vh;
   overflow-y: auto;
 }
 
+.ai-keys-panel {
+  margin-bottom: 14px;
+  background: #1a1e26;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.ai-keys-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 12px;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg);
+  user-select: none;
+  list-style: none;
+}
+
+.ai-keys-summary::-webkit-details-marker {
+  display: none;
+}
+
+.ai-keys-count {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--fg-dim);
+  font-family: var(--mono-font);
+}
+
+.ai-keys-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 12px 12px;
+  border-top: 1px solid #2b303b;
+}
+
+.ai-key-label {
+  width: 88px;
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--fg-dim);
+  display: flex;
+  align-items: center;
+}
+
 .alpine-ai-presets {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   margin-bottom: 14px;
 }
 
@@ -2082,12 +2131,40 @@ button.tool.primary:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ai-preset-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 .ai-preset-title {
   font-size: 13px;
   font-weight: 600;
   color: var(--fg);
+}
+
+.ai-preset-status {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 10px;
+  font-weight: 500;
+}
+
+.ai-preset-status.installed {
+  background: #17381e;
+  color: #7ee787;
+  border: 1px solid #2b6d37;
+}
+
+.ai-preset-status.missing {
+  background: #25282f;
+  color: var(--fg-dim);
+  border: 1px solid #353945;
 }
 
 .ai-preset-tag {
@@ -2117,12 +2194,14 @@ button.tool.primary:hover {
 
 .ai-preset-key-row {
   display: flex;
+  align-items: center;
   gap: 6px;
-  margin-top: 4px;
+  margin-top: 6px;
 }
 
 .ai-preset-key-row input {
   flex: 1;
+  min-width: 0;
   background: #14161b;
   border: 1px solid var(--border);
   border-radius: 4px;
@@ -2134,8 +2213,9 @@ button.tool.primary:hover {
 
 .ai-preset-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
-  margin-top: 6px;
+  margin-top: 4px;
 }
 
 .ai-preset-actions button,
